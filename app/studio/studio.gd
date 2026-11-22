@@ -62,6 +62,12 @@ func load_settings(settings: Dictionary):
 		size = Serializers.Vec2Serializer.from_json(saved, default_size)
 
 	var win: Window = get_window()
-	win.size = Vector2i(Vector2(size) * scale)
+	# never larger than the screen's free area: a size saved before the display scale was known (Windows, v0.1.9-w1
+	# stored physical pixels as logical) or 1280x720 at 150% on a 1080p screen covered the whole screen like fullscreen
+	var usable := Vector2(DisplayServer.screen_get_usable_rect(win.current_screen).size) * 0.9
+	var want: Vector2 = Vector2(size) * scale
+	if usable.x > 0.0 and usable.y > 0.0 and (want.x > usable.x or want.y > usable.y):
+		want *= minf(usable.x / want.x, usable.y / want.y)
+	win.size = Vector2i(want)
 	win.content_scale_factor = scale
 	win.move_to_center()
