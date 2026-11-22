@@ -5,11 +5,16 @@ const Serializers = preload("res://lib/utils/serializers.gd")
 static var _display_scale := 0.0
 
 ## the desktop's display scale (200% gives 2). Wayland reports it. Under X11 Godot always says 1, there the desktop's
-## Xft.dpi tells it (GNOME and KDE set it for X apps, 192 at 200%).
+## Xft.dpi tells it (GNOME and KDE set it for X apps, 192 at 200%). On Windows Godot also says 1 (the app is DPI aware,
+## so Windows does not stretch it either); the monitor's DPI tells it there (96 at 100%, 144 at 150%).
 static func display_scale() -> float:
 	if _display_scale > 0.0:
 		return _display_scale
 	_display_scale = DisplayServer.screen_get_scale()
+	if _display_scale == 1.0 and DisplayServer.get_name() == "Windows":
+		var dpi := DisplayServer.screen_get_dpi()
+		if dpi > 96:
+			_display_scale = snappedf(dpi / 96.0, 0.25)
 	if _display_scale == 1.0 and DisplayServer.get_name() == "X11":
 		var out := []
 		if OS.execute("xrdb", ["-query"], out) == 0 and not out.is_empty():
