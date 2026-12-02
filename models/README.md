@@ -2,7 +2,8 @@
 
 The tracking core (crates/tracking) loads these at run time. Only the eye model is kept in git, the others
 are made from upstream files by the research tools and come with the releases (the AppImage and the tar.gz;
-`SHA256SUMS` lists them).
+`SHA256SUMS` lists them). `RELEASE` names the set they come in for building: a release of
+https://github.com/koshizuow/models and its tar.gz's SHA-256.
 
 | File | What | Source and license |
 |---|---|---|
