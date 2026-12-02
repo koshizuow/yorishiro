@@ -3,9 +3,10 @@
 # The release notes are written by hand and the draft published after; signing (tools/release/sign.sh) stays
 # on the maintainer's machine, so the secret key never reaches CI.
 #
-# The tracking models are not in git (research tools make them): the release models-v1 holds them as
-# models-v1.tar.gz, and build.sh checks them against models/SHA256SUMS. A new set goes up as models-v2 and
-# MODELS_RELEASE below changes with it.
+# The tracking models are not in git (research tools make them): the release yorishiro-tracking-v1 of
+# github.com/koshizuow/models holds them as one tar.gz (MODELS_SHA256 below; files there are never replaced, the tag
+# never moved), and build.sh checks them against models/SHA256SUMS. A new set goes up there as yorishiro-tracking-v2
+# and MODELS_RELEASE and MODELS_SHA256 below change with it. (The set was this repository's release models-v1 before.)
 name: release
 
 # Three-part version tags only: a four-part one (v0.1.8.1) marks a commit for builds that depend on the core
@@ -20,7 +21,8 @@ permissions:
   attestations: write
 
 env:
-  MODELS_RELEASE: models-v1
+  MODELS_RELEASE: yorishiro-tracking-v1
+  MODELS_SHA256: 767360f4d0b727f872a2c6c776cb3ebe258860524a628a662ca46674e97c9c74
 
 jobs:
   build:
@@ -33,10 +35,10 @@ jobs:
           fetch-depth: 0
 
       - name: Tracking models
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$MODELS_RELEASE" -p "$MODELS_RELEASE.tar.gz" -D "$RUNNER_TEMP"
+          curl -sSfL "https://github.com/koshizuow/models/releases/download/$MODELS_RELEASE/$MODELS_RELEASE.tar.gz" \
+            -o "$RUNNER_TEMP/$MODELS_RELEASE.tar.gz"
+          echo "$MODELS_SHA256  $RUNNER_TEMP/$MODELS_RELEASE.tar.gz" | sha256sum -c --quiet
           mkdir -p "$RUNNER_TEMP/models"
           tar xzf "$RUNNER_TEMP/$MODELS_RELEASE.tar.gz" -C "$RUNNER_TEMP/models"
           # the set holds what is not in git (models/eye_openness.* are), build.sh checks the whole list again
