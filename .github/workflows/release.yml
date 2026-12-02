@@ -10,10 +10,13 @@
 name: release
 
 # Three-part version tags only: a four-part one (v0.1.8.1) marks a commit for builds that depend on the core
-# and is not a release.
+# and is not a release. A pull request or a run by hand builds and checks the same way, as version ci-<commit>, and
+# keeps the packages as the run's artifacts: no provenance, no draft.
 on:
   push:
     tags: ["v*", "!v*.*.*.*"]
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: write       # the draft release
@@ -33,6 +36,11 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 0
+
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then v=$GITHUB_REF_NAME; else v=ci-$(git rev-parse --short=7 HEAD); fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
 
       - name: Tracking models
         run: |
@@ -61,12 +69,20 @@ jobs:
             -v "$GITHUB_WORKSPACE/release-cache:/build/cache" -v "$GITHUB_WORKSPACE/release-cache/cargo-registry:/opt/cargo/registry" \
             -v "$GITHUB_WORKSPACE/out:/build/out" \
             -e MODELS_DIR=/build/models -e CACHE_DIR=/build/cache -e OUT_DIR=/build/out \
-            yorishiro-release /build/src/tools/release/build.sh "$GITHUB_REF_NAME"
+            yorishiro-release /build/src/tools/release/build.sh "$VERSION"
 
       - name: Start on stock distributions
-        run: tools/release/check_appimage.sh "out/Yorishiro-$GITHUB_REF_NAME-x86_64.AppImage"
+        run: tools/release/check_appimage.sh "out/Yorishiro-$VERSION-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type != 'tag'
+        with:
+          name: yorishiro-${{ env.VERSION }}
+          path: out/
+          retention-days: 7
 
       - uses: actions/attest-build-provenance@v2
+        if: github.ref_type == 'tag'
         with:
           subject-path: |
             out/Yorishiro-${{ github.ref_name }}-x86_64.AppImage
@@ -74,6 +90,7 @@ jobs:
             out/yorishiro-${{ github.ref_name }}-linux-x86_64.tar.gz
 
       - name: Draft release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         # GitHub's API can answer 502 now and then (v0.1.6 got an empty draft that way): try a few times, and when an
