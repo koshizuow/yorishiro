@@ -1,0 +1,4 @@
+# The tracking model set this commit needs: a release of github.com/koshizuow/models and its tar.gz's SHA-256.
+# Read by .github/workflows/release.yml and by builds that package the core (yorishiro-windows). The files in it
+# are checked against SHA256SUMS beside this file.
+yorishiro-tracking-v1 767360f4d0b727f872a2c6c776cb3ebe258860524a628a662ca46674e97c9c74
