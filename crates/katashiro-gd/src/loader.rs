@@ -240,8 +240,9 @@ impl KatashiroLoader {
         };
         anim.set_loop_mode(loop_mode);
 
-        let fps: f32 = meta.get("FPS").map_or(60.0, |v| v.to());
+        let fps: f32 = meta.get("Fps").map_or(60.0, |v| v.to());
         anim.set_step(1.0 / fps);
+        let beziers_restricted: bool = meta.get("AreBeziersRestricted").map_or(false, |v| v.to());
 
         let mut last_frame: f64 = 0.0;
 
@@ -286,12 +287,16 @@ impl KatashiroLoader {
                         let p1_t: f64 = segments.at(s_idx + 1).to();
                         let p1_v: f32 = segments.at(s_idx + 2).to();
 
-                        // tangents
-                        let out_t = Vector2 {
+                        // A straight line as a Godot bezier: both handles a third of the way along it, pointing at
+                        // each other. (Full-length handles with the in-handle's value not negated made a curve that
+                        // overshot to 1.41 at mid-segment and came back: a rotation driven linearly 0 -> 1 over 30.8 s
+                        // spun fast at 15 s and then stood at the parameter's maximum for 15 s.)
+                        let third = Vector2 {
                             x: (p1_t - p0_t) as f32,
                             y: p1_v - p0_v,
-                        };
-                        let in_t = out_t * Vector2 { x: -1.0, y: 1.0 };
+                        } / 3.0;
+                        let out_t = third;
+                        let in_t = -third;
 
                         anim.bezier_track_set_key_out_handle(track, last_key, out_t);
 
@@ -304,21 +309,30 @@ impl KatashiroLoader {
                     1 => {
                         let p0_t: f64 = segments.at(s_idx - 2).to();
                         let p0_v: f32 = segments.at(s_idx - 1).to();
-                        let _p1_t: f64 = segments.at(s_idx + 1).to();
+                        let p1_t: f64 = segments.at(s_idx + 1).to();
                         let p1_v: f32 = segments.at(s_idx + 2).to();
-                        let _p2_t: f64 = segments.at(s_idx + 3).to();
+                        let p2_t: f64 = segments.at(s_idx + 3).to();
                         let p2_v: f32 = segments.at(s_idx + 4).to();
                         let p3_t: f64 = segments.at(s_idx + 5).to();
                         let p3_v: f32 = segments.at(s_idx + 6).to();
 
-                        let tangent_len: f32 = (p0_t - p3_t).abs() as f32 * 0.33333;
+                        // Handles are offsets from their own key: the in-handle is P2 - P3 (it was P3 - P2 for the
+                        // value, a mirrored ease). With restricted beziers Cubism ignores the control points' times
+                        // and runs the curve parameter linearly in time, which is handles at a third of the segment;
+                        // otherwise it solves the curve for the time, as Godot does, so the real times are used.
+                        let (out_x, in_x) = if beziers_restricted {
+                            let third = (p3_t - p0_t) as f32 / 3.0;
+                            (third, -third)
+                        } else {
+                            ((p1_t - p0_t) as f32, (p2_t - p3_t) as f32)
+                        };
                         let out_t = Vector2 {
-                            x: tangent_len,
+                            x: out_x,
                             y: p1_v - p0_v,
                         };
                         let in_t = Vector2 {
-                            x: -tangent_len,
-                            y: p3_v - p2_v,
+                            x: in_x,
+                            y: p2_v - p3_v,
                         };
 
                         anim.bezier_track_set_key_out_handle(track, last_key, out_t);
