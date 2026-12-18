@@ -53,6 +53,12 @@
   </recommends>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" date="2026-12-18">
+      <description><p>Hand tracking follows MediaPipe's hand landmarker step by step: hands are found more often, the wrong side is reported less often, and a still hand shakes less, most clearly for a person farther from the camera.</p></description>
+    </release>
+    <release version="0.2.0" date="2026-12-07">
+      <description><p>Idle and hotkey animations play their curves as they were made: straight segments no longer overshoot and stop at the limit, curved ones ease the right way. The window opens within the screen even when a larger size was saved.</p></description>
+    </release>
     <release version="0.1.9" date="2026-11-19">
       <description><p>Camera tracking closer to VTube Studio's webcam tracking: the eyes look left and right the way VTube Studio has it, both eyes share one gaze, and a model rigged for webcam tracking gets eye openness on that range (Settings, Tracking, Eye openness). The brows' BrowLeftY and BrowRightY rest at 0.5 as in VTube Studio. No ONNX Runtime any more: the CPU path is built in.</p></description>
     </release>
