@@ -20,8 +20,15 @@ const PALM_SCALE: f64 = 2.6;
 const PALM_SHIFT_Y: f64 = -0.5;
 const TRACK_SCALE: f64 = 2.0;
 const TRACK_SHIFT_Y: f64 = -0.1;
-/// landmarks the tracking crop is fitted to: wrist, thumb base, finger bases
-const CROP_POINTS: [usize; 7] = [0, 1, 2, 5, 9, 13, 17];
+/// landmarks the tracking crop is fitted to: wrist, thumb and the fingers' first two joints
+const CROP_POINTS: [usize; 12] = [0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18];
+/// a palm whose crop overlaps a tracked hand's by more than this is that hand
+const SAME_HAND_IOU: f64 = 0.5;
+/// two results are one hand when this many of the 21 points lie closer than DUPLICATE_DISTANCE of the palm's
+/// size and their boxes overlap by more than DUPLICATE_IOU (MediaPipe's HandLandmarksDeduplicationCalculator)
+const DUPLICATE_POINTS: usize = 10;
+const DUPLICATE_DISTANCE: f64 = 0.2;
+const DUPLICATE_IOU: f64 = 0.2;
 pub const WRIST: usize = 0;
 pub const MIDDLE_MCP: usize = 9;
 /// base to tip
@@ -40,7 +47,7 @@ pub type Roi = ([f64; 2], f64, f64);
 pub struct Hand {
     /// image pixels, z in the same scale relative to the wrist
     pub landmarks: Vec<P3>,
-    /// metres, around the hand's centre
+    /// metres, around the hand's centre, axes as the picture's (x right, y down, z away)
     pub world: Vec<P3>,
     /// the person's right hand
     pub right: bool,
@@ -84,14 +91,32 @@ fn affine_from_points(src: [[f64; 2]; 3], dst: [[f64; 2]; 3]) -> Affine {
     [[m[(0, 0)], m[(0, 1)], m[(0, 2)]], [m[(1, 0)], m[(1, 1)], m[(1, 2)]]]
 }
 
-/// Move a crop along its own vertical axis (negative: towards the fingers), MediaPipe's RectTransformation.
-fn shift(center: [f64; 2], size: f64, angle: f64, shift_y: f64) -> [f64; 2] {
-    [center[0] - shift_y * size * angle.sin(), center[1] + shift_y * size * angle.cos()]
+/// Move a crop along its own vertical axis by a share of its height (negative: towards the fingers),
+/// MediaPipe's RectTransformation.
+fn shift(center: [f64; 2], height: f64, angle: f64, shift_y: f64) -> [f64; 2] {
+    [center[0] - shift_y * height * angle.sin(), center[1] + shift_y * height * angle.cos()]
 }
 
-/// Square crop around landmark pixels, rotated so the wrist-to-middle-finger line points up.
+/// The upright square a crop covers: left, top, right, bottom (its angle left out, as MediaPipe compares them).
+fn roi_box(r: &Roi) -> [f64; 4] {
+    [r.0[0] - r.1 / 2.0, r.0[1] - r.1 / 2.0, r.0[0] + r.1 / 2.0, r.0[1] + r.1 / 2.0]
+}
+
+/// Whether two results are the same hand (MediaPipe's HandDuplicatesFinder).
+fn same_hand(a: &Hand, b: &Hand) -> bool {
+    let d = |p: P3, q: P3| (p[0] - q[0]).hypot(p[1] - q[1]);
+    let palm = |h: &Hand| d(h.landmarks[0], h.landmarks[5]).max(d(h.landmarks[5], h.landmarks[17])).max(d(h.landmarks[17], h.landmarks[0]));
+    let bounds = |h: &Hand| h.landmarks.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let limit = palm(a).max(palm(b)) * DUPLICATE_DISTANCE;
+    let close = (0..21).filter(|&k| d(a.landmarks[k], b.landmarks[k]) < limit).count();
+    close >= DUPLICATE_POINTS && iou(bounds(a), bounds(b)) > DUPLICATE_IOU
+}
+
+/// Square crop around landmark pixels, rotated so the line from the wrist to the middle of the index, middle
+/// and ring finger bases points up (MediaPipe's HandLandmarksToRectCalculator).
 fn roi_from(points: &[P3], scale: f64, shift_y: f64) -> Roi {
-    let (a, b) = (points[WRIST], points[MIDDLE_MCP]);
+    let a = points[WRIST];
+    let b = [((points[5][0] + points[13][0]) / 2.0 + points[9][0]) / 2.0, ((points[5][1] + points[13][1]) / 2.0 + points[9][1]) / 2.0];
     let angle = (b[1] - a[1]).atan2(b[0] - a[0]) + PI / 2.0;
     let (c, s) = ((-angle).cos(), (-angle).sin());
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
@@ -107,7 +132,7 @@ fn roi_from(points: &[P3], scale: f64, shift_y: f64) -> Roi {
     let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
     // the inverse rotation is the transpose
     let center = [c * mid[0] + s * mid[1], -s * mid[0] + c * mid[1]];
-    (shift(center, size, angle, shift_y), size * scale, angle)
+    (shift(center, hi[1] - lo[1], angle, shift_y), size * scale, angle)
 }
 
 pub struct HandTracker {
@@ -148,26 +173,44 @@ impl HandTracker {
         let mut keep: Vec<(usize, f64)> = scores.iter().enumerate().map(|(i, &v)| (i, sigmoid(v as f64)))
             .filter(|(_, p)| *p >= PALM_SCORE).collect();
         keep.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-        let mut found: Vec<([f64; 4], [f64; 2], f64, [[f64; 2]; 7])> = vec![];
         let to_img = |v: [f64; 2]| [(v[0] * PALM_INPUT as f64 - px as f64) / s, (v[1] * PALM_INPUT as f64 - py as f64) / s];
-        for (i, _) in keep {
+        // box (left, top, right, bottom) then the 7 key points, in shares of the padded square
+        let mut rest: Vec<(f64, [f64; 18])> = keep.into_iter().map(|(i, p)| {
             let r: Vec<f64> = boxes[i * 18..i * 18 + 18].iter().map(|&v| v as f64 / PALM_INPUT as f64).collect();
             let a = self.anchors[i];
             let (cx, cy, bw, bh) = (r[0] + a[0], r[1] + a[1], r[2], r[3]);
-            let bx = [cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0];
-            if found.iter().any(|f| iou(bx, f.0) > NMS_IOU) {
-                continue;
-            }
-            let mut kp = [[0.0; 2]; 7];
+            let mut v = [0.0; 18];
+            v[..4].copy_from_slice(&[cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0]);
             for k in 0..7 {
-                kp[k] = to_img([r[4 + k * 2] + a[0], r[5 + k * 2] + a[1]]);
+                (v[4 + k * 2], v[5 + k * 2]) = (r[4 + k * 2] + a[0], r[5 + k * 2] + a[1]);
             }
-            found.push((bx, to_img([cx, cy]), bw.max(bh) * PALM_INPUT as f64 / s, kp));
+            (p, v)
+        }).collect();
+        // MediaPipe's weighted suppression: the boxes overlapping the best one are averaged by score into it
+        let mut found: Vec<[f64; 18]> = vec![];
+        while let Some(&(_, best)) = rest.first() {
+            let bx = |v: &[f64; 18]| [v[0], v[1], v[2], v[3]];
+            let (group, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, v)| iou(bx(v), bx(&best)) > NMS_IOU);
+            let total: f64 = group.iter().map(|(p, _)| p).sum();
+            let mut mean = [0.0; 18];
+            for (p, v) in &group {
+                for k in 0..18 {
+                    mean[k] += v[k] * p / total;
+                }
+            }
+            found.push(if group.is_empty() { best } else { mean });
+            if group.is_empty() {
+                break;
+            }
+            rest = others;
         }
-        Ok(found.into_iter().take(self.max_hands).map(|(_, center, size, kp)| {
-            // wrist (0) to middle finger base (2) points up
-            let angle = (kp[2][1] - kp[0][1]).atan2(kp[2][0] - kp[0][0]) + PI / 2.0;
-            (shift(center, size, angle, PALM_SHIFT_Y), size * PALM_SCALE, angle)
+        Ok(found.into_iter().take(self.max_hands).map(|v| {
+            let (wrist, middle) = (to_img([v[4], v[5]]), to_img([v[8], v[9]]));
+            let center = to_img([(v[0] + v[2]) / 2.0, (v[1] + v[3]) / 2.0]);
+            let (bw, bh) = ((v[2] - v[0]) * PALM_INPUT as f64 / s, (v[3] - v[1]) * PALM_INPUT as f64 / s);
+            // wrist to middle finger base points up
+            let angle = (middle[1] - wrist[1]).atan2(middle[0] - wrist[0]) + PI / 2.0;
+            (shift(center, bh, angle, PALM_SHIFT_Y), bw.max(bh) * PALM_SCALE, angle)
         }).collect())
     }
 
@@ -186,7 +229,7 @@ impl HandTracker {
         let dst = [[0.0, 0.0], [n, 0.0], [0.0, n]];
         let m = affine_from_points(src, dst);
         let back = affine_from_points(dst, src);
-        let crop = img.warp_affine(&m, LANDMARK_INPUT, LANDMARK_INPUT, Border::Constant);
+        let crop = img.warp_affine(&m, LANDMARK_INPUT, LANDMARK_INPUT, Border::Replicate);
         let out = self.landmark.run(3, LANDMARK_INPUT, LANDMARK_INPUT, crop.to_nchw(1.0 / 255.0, 0.0))?;
         let mut score = out[1][0] as f64;
         if !(0.0..=1.0).contains(&score) {
@@ -203,7 +246,11 @@ impl HandTracker {
             let (x, y, z) = (out[0][k * 3] as f64, out[0][k * 3 + 1] as f64, out[0][k * 3 + 2] as f64);
             [back[0][0] * x + back[0][1] * y + back[0][2], back[1][0] * x + back[1][1] * y + back[1][2], z * size / n]
         }).collect();
-        let world = (0..21).map(|k| [out[3][k * 3] as f64, out[3][k * 3 + 1] as f64, out[3][k * 3 + 2] as f64]).collect();
+        // the model answers in the crop's axes: turned back to the picture's (WorldLandmarkProjectionCalculator)
+        let world = (0..21).map(|k| {
+            let (x, y) = (out[3][k * 3] as f64, out[3][k * 3 + 1] as f64);
+            [c * x - s * y, s * x + c * y, out[3][k * 3 + 2] as f64]
+        }).collect();
         // above 0.5 is the person's right hand on camera pictures (checked on HaGRID, tools/eval_hands.py)
         Ok(Some(Hand { landmarks, world, right: right >= 0.5, score, roi }))
     }
@@ -212,21 +259,22 @@ impl HandTracker {
         let mut hands = vec![];
         for prev in std::mem::take(&mut self.tracked) {
             if let Some(h) = self.landmarks(img, roi_from(&prev.landmarks, TRACK_SCALE, TRACK_SHIFT_Y))? {
-                hands.push(h);
+                // two tracks that slid onto one hand: the earlier one stays
+                if !hands.iter().any(|kept| same_hand(kept, &h)) {
+                    hands.push(h);
+                }
             }
         }
         if hands.len() < self.max_hands {
             for roi in self.detect_palms(img)? {
                 // a palm where a tracked hand already is, is that hand
-                let taken = hands.iter().any(|h: &Hand| {
-                    let m = h.landmarks[MIDDLE_MCP];
-                    (roi.0[0] - m[0]).hypot(roi.0[1] - m[1]) < roi.1 * 0.25
-                });
-                if taken {
+                if hands.iter().any(|h: &Hand| iou(roi_box(&roi), roi_box(&h.roi)) > SAME_HAND_IOU) {
                     continue;
                 }
                 if let Some(h) = self.landmarks(img, roi)? {
-                    hands.push(h);
+                    if !hands.iter().any(|kept| same_hand(kept, &h)) {
+                        hands.push(h);
+                    }
                 }
                 if hands.len() >= self.max_hands {
                     break;
@@ -286,6 +334,9 @@ pub fn hand_params(hands: &[Hand], width: f64, height: f64) -> Vec<(String, f64)
         let w = &hand.world;
         let (a, b) = ([w[5][0] - w[0][0], w[5][1] - w[0][1], w[5][2] - w[0][2]], [w[17][0] - w[0][0], w[17][1] - w[0][1], w[17][2] - w[0][2]]);
         let mut normal = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        // the roll about the hand's own length: read in the crop's axes, where the hand points up
+        let (rc, rs) = (hand.roi.2.cos(), hand.roi.2.sin());
+        normal = [rc * normal[0] + rs * normal[1], -rs * normal[0] + rc * normal[1], normal[2]];
         if side == "Left" {
             normal = normal.map(|v| -v); // the same palm side for both hands
         }
