@@ -17,8 +17,14 @@ pub enum Runtime {
     NcnnCpu,
 }
 
+/// A network the caller runs on a runtime of its own: the input's shape and values in, the outputs in the model's
+/// order.
+pub type RunFn = Box<dyn FnMut(&[i64], Vec<f32>) -> Result<Vec<Vec<f32>>, Error> + Send>;
+
 pub enum Net {
     Cpu(CpuModel),
+    /// its name (as `name` gives it) and what runs it
+    Other(String, RunFn),
     #[cfg(feature = "ncnn")]
     Ncnn(crate::ncnn::NcnnModel),
 }
@@ -39,6 +45,7 @@ impl Net {
     pub fn name(&self) -> String {
         match self {
             Net::Cpu(m) => m.name.clone(),
+            Net::Other(name, _) => name.clone(),
             #[cfg(feature = "ncnn")]
             Net::Ncnn(m) => m.name.clone(),
         }
@@ -48,6 +55,7 @@ impl Net {
     pub fn run(&mut self, c: usize, h: usize, w: usize, data: Vec<f32>) -> Result<Vec<Vec<f32>>, Error> {
         match self {
             Net::Cpu(m) => m.run(&[1, c as i64, h as i64, w as i64], data),
+            Net::Other(_, f) => f(&[1, c as i64, h as i64, w as i64], data),
             #[cfg(feature = "ncnn")]
             Net::Ncnn(m) => {
                 let mut out = m.run(c, h, w, data)?;

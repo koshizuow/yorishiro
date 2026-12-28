@@ -153,6 +153,13 @@ impl HandTracker {
                   max_hands: 2, tracked: vec![], runtime: name })
     }
 
+    /// With networks opened by the caller (`Net::Other` for a runtime of its own): the palm detector and the
+    /// landmark model.
+    pub fn with_nets(palm: Net, landmark: Net) -> Self {
+        let name = landmark.name();
+        Self { palm, landmark, anchors: anchors(), max_hands: 2, tracked: vec![], runtime: name }
+    }
+
     pub fn reset(&mut self) {
         self.tracked.clear();
     }
